@@ -3,6 +3,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import numpy as np
+import warnings
 
 import torch.nn as nn
 from nystrom_attention import NystromAttention
@@ -515,6 +516,377 @@ class DSMIL(nn.Module):
         C = self.fcc_dsmil(B) # 1 x C x 1
         C = C.view(1, -1)
         return C, bag_feature, instance_pred
+
+
+def _build_mamba_module(mamba_type, d_model, d_state=16, d_conv=4, expand=2):
+    custom_mamba = None
+    custom_bimamba = None
+    custom_srmamba = None
+    try:
+        from mamba.mamba_ssm import Mamba as _CustomMamba
+        from mamba.mamba_ssm import BiMamba as _CustomBiMamba
+        from mamba.mamba_ssm import SRMamba as _CustomSRMamba
+        custom_mamba = _CustomMamba
+        custom_bimamba = _CustomBiMamba
+        custom_srmamba = _CustomSRMamba
+    except Exception:
+        pass
+
+    if custom_mamba is None:
+        try:
+            from mamba_ssm import Mamba as _VanillaMamba
+            custom_mamba = _VanillaMamba
+        except Exception as exc:
+            raise ImportError(
+                "Mamba-based aggregators require `mamba_ssm` or the custom "
+                "MambaMIL `mamba` package to be installed."
+            ) from exc
+
+    module_map = {
+        "Mamba": custom_mamba,
+        "BiMamba": custom_bimamba,
+        "SRMamba": custom_srmamba,
+    }
+    module_cls = module_map.get(mamba_type)
+    if module_cls is None:
+        warnings.warn(
+            f"{mamba_type} is unavailable in the current environment; "
+            "falling back to vanilla Mamba.",
+            RuntimeWarning,
+        )
+        module_cls = custom_mamba
+
+    return module_cls(
+        d_model=d_model,
+        d_state=d_state,
+        d_conv=d_conv,
+        expand=expand,
+    )
+
+
+class ResidualMambaBlock(nn.Module):
+    def __init__(self, dim=512, mamba_type="Mamba", rate=10):
+        super().__init__()
+        self.norm = nn.LayerNorm(dim)
+        self.mixer = _build_mamba_module(mamba_type, d_model=dim)
+        self.mamba_type = mamba_type
+        self.rate = rate
+
+    def forward(self, x):
+        h = self.norm(x)
+        if self.mamba_type == "SRMamba" and self.mixer.__class__.__name__ == "SRMamba":
+            h = self.mixer(h, rate=self.rate)
+        else:
+            h = self.mixer(h)
+        return x + h
+
+
+class GatedAttentionPool(nn.Module):
+    def __init__(self, dim=512, hidden_dim=128, num_tokens=1):
+        super().__init__()
+        self.attention_a = nn.Sequential(
+            nn.Linear(dim, hidden_dim),
+            nn.Tanh(),
+        )
+        self.attention_b = nn.Sequential(
+            nn.Linear(dim, hidden_dim),
+            nn.Sigmoid(),
+        )
+        self.attention_c = nn.Linear(hidden_dim, num_tokens)
+
+    def forward(self, x):
+        # x: [B, N, C]
+        a = self.attention_a(x)
+        b = self.attention_b(x)
+        scores = self.attention_c(a * b)
+        return scores.transpose(1, 2).contiguous()
+
+
+class MambaMILAggregator(nn.Module):
+    def __init__(
+        self,
+        in_dim=512,
+        hidden_dim=512,
+        num_class=2,
+        dropout=0.25,
+        act="gelu",
+        num_layers=2,
+        rate=10,
+        mamba_type="SRMamba",
+    ):
+        super().__init__()
+        projector = [nn.Linear(in_dim, hidden_dim)]
+        if act.lower() == "relu":
+            projector.append(nn.ReLU(inplace=True))
+        else:
+            projector.append(nn.GELU())
+        if dropout:
+            projector.append(nn.Dropout(dropout))
+        self.project = nn.Sequential(*projector)
+        self.layers = nn.ModuleList(
+            [ResidualMambaBlock(hidden_dim, mamba_type=mamba_type, rate=rate) for _ in range(num_layers)]
+        )
+        self.norm = nn.LayerNorm(hidden_dim)
+        self.attention = nn.Sequential(
+            nn.Linear(hidden_dim, 128),
+            nn.Tanh(),
+            nn.Linear(128, 1),
+        )
+        self.classifier = nn.Linear(hidden_dim, num_class)
+
+    def forward(self, x):
+        if x.dim() == 2:
+            x = x.unsqueeze(0)
+        h = self.project(x.float())
+        for layer in self.layers:
+            h = layer(h)
+        h = self.norm(h)
+        attn_raw = self.attention(h).transpose(1, 2).contiguous()
+        attn = F.softmax(attn_raw, dim=-1)
+        bag_feature = torch.bmm(attn, h).squeeze(1)
+        logits = self.classifier(bag_feature)
+        return logits, bag_feature, attn.squeeze(1)
+
+
+def _split_into_subbags(x, num_subbags):
+    _, num_instances, _ = x.shape
+    num_subbags = max(1, min(num_subbags, num_instances))
+    groups = []
+    sizes = []
+    base = num_instances // num_subbags
+    remainder = num_instances % num_subbags
+    start = 0
+    for idx in range(num_subbags):
+        size = base + (1 if idx < remainder else 0)
+        if size <= 0:
+            continue
+        end = start + size
+        groups.append(x[:, start:end, :])
+        sizes.append(size)
+        start = end
+    return groups, sizes
+
+
+class GMMambaIMMBlock(nn.Module):
+    def __init__(
+        self,
+        in_dim=512,
+        hidden_dim=512,
+        dropout=0.25,
+        mask_ratio=0.3,
+        mamba_type="BiMamba",
+    ):
+        super().__init__()
+        projector = [nn.Linear(in_dim, hidden_dim), nn.GELU()]
+        if dropout:
+            projector.append(nn.Dropout(dropout))
+        self.project = nn.Sequential(*projector)
+        self.block1 = ResidualMambaBlock(hidden_dim, mamba_type=mamba_type)
+        self.block2 = ResidualMambaBlock(hidden_dim, mamba_type=mamba_type)
+        self.norm = nn.LayerNorm(hidden_dim)
+        self.mask_attention = nn.Sequential(
+            nn.Linear(hidden_dim, 128),
+            nn.Tanh(),
+            nn.Linear(128, 1),
+        )
+        self.group_attention = nn.Sequential(
+            nn.Linear(hidden_dim, 128),
+            nn.Tanh(),
+            nn.Linear(128, 1),
+        )
+        self.mask_ratio = mask_ratio
+
+    def forward(self, x):
+        if x.dim() == 2:
+            x = x.unsqueeze(0)
+        h = self.project(x.float())
+        h = self.block1(h)
+        instance_scores = self.mask_attention(self.norm(h)).squeeze(-1)
+
+        pooled_groups = []
+        for batch_idx in range(h.size(0)):
+            keep_num = max(1, h.size(1) - int(self.mask_ratio * h.size(1)))
+            keep_indices = torch.topk(instance_scores[batch_idx], k=keep_num, dim=-1).indices
+            keep_indices = keep_indices.sort().values
+            filtered = h[batch_idx:batch_idx + 1, keep_indices, :]
+            filtered = self.block2(filtered)
+            filtered = self.norm(filtered)
+            attn = self.group_attention(filtered).transpose(1, 2).contiguous()
+            attn = F.softmax(attn, dim=-1)
+            pooled_groups.append(torch.bmm(attn, filtered))
+
+        return torch.cat(pooled_groups, dim=0)
+
+
+class GMMambaCSSBlock(nn.Module):
+    def __init__(self, dim=512, num_heads=8, dropout=0.1):
+        super().__init__()
+        self.refine = nn.MultiheadAttention(
+            dim,
+            num_heads=num_heads,
+            dropout=dropout,
+            batch_first=True,
+        )
+
+    def forward(self, x):
+        # x: [B, G, C]
+        max_super_feature = x.max(dim=1, keepdim=True).values
+        affinity = torch.bmm(x, max_super_feature.transpose(1, 2))
+        affinity = F.softmax(affinity, dim=1)
+        cross_super_feature = torch.bmm(affinity.transpose(1, 2), x)
+        refined_feature, _ = self.refine(cross_super_feature, x, x, need_weights=False)
+        super_features = torch.bmm(affinity, refined_feature) + cross_super_feature.expand(-1, affinity.size(1), -1)
+        return super_features
+
+
+class GMMambaClassTokenBlock(nn.Module):
+    def __init__(self, dim=512, num_heads=8, dropout=0.1):
+        super().__init__()
+        self.norm = nn.LayerNorm(dim)
+        self.attn = nn.MultiheadAttention(
+            dim,
+            num_heads=num_heads,
+            dropout=dropout,
+            batch_first=True,
+        )
+
+    def forward(self, x):
+        h = self.norm(x)
+        attn_out, attn_weights = self.attn(
+            h,
+            h,
+            h,
+            need_weights=True,
+            average_attn_weights=True,
+        )
+        return x + attn_out, attn_weights
+
+
+class GMMambaAggregator(nn.Module):
+    def __init__(
+        self,
+        in_dim=512,
+        hidden_dim=512,
+        num_class=2,
+        num_subbags=10,
+        mask_ratio=0.3,
+        mamba_type="BiMamba",
+        num_layers=1,
+        dropout=0.25,
+    ):
+        super().__init__()
+        self.num_subbags = num_subbags
+        self.imm = GMMambaIMMBlock(
+            in_dim=in_dim,
+            hidden_dim=hidden_dim,
+            dropout=dropout,
+            mask_ratio=mask_ratio,
+            mamba_type=mamba_type,
+        )
+        self.css = GMMambaCSSBlock(dim=hidden_dim)
+        self.cls_token = nn.Parameter(torch.randn(1, 1, hidden_dim))
+        self.cls_layers = nn.ModuleList(
+            [GMMambaClassTokenBlock(dim=hidden_dim) for _ in range(num_layers)]
+        )
+        self.classifier = nn.Linear(hidden_dim, num_class)
+
+    def forward(self, x):
+        if x.dim() == 2:
+            x = x.unsqueeze(0)
+
+        # Endoscopy bags do not provide WSI coordinates, so we split the
+        # instance sequence into ordered sub-bags instead of coordinate KMeans.
+        groups, group_sizes = _split_into_subbags(x, self.num_subbags)
+        group_features = [self.imm(group).squeeze(1) for group in groups]
+        group_features = torch.stack(group_features, dim=1)
+        group_super_features = self.css(group_features)
+
+        cls_token = self.cls_token.expand(group_super_features.size(0), -1, -1)
+        sequence = torch.cat((cls_token, group_super_features), dim=1)
+        attn_weights = None
+        for layer in self.cls_layers:
+            sequence, attn_weights = layer(sequence)
+
+        bag_feature = sequence[:, 0, :]
+        logits = self.classifier(bag_feature)
+
+        instance_scores = None
+        if attn_weights is not None:
+            group_scores = attn_weights[:, 0, 1:]
+            instance_scores = x.new_zeros(x.size(0), x.size(1))
+            start = 0
+            for group_idx, group_size in enumerate(group_sizes):
+                end = start + group_size
+                instance_scores[:, start:end] = group_scores[:, group_idx:group_idx + 1]
+                start = end
+
+        return logits, bag_feature, instance_scores
+
+
+class ACMILAggregator(nn.Module):
+    def __init__(
+        self,
+        in_dim=512,
+        hidden_dim=512,
+        num_class=2,
+        n_token=5,
+        n_masked_patch=10,
+        mask_drop=0.6,
+        attn_hidden=128,
+        dropout=0.0,
+    ):
+        super().__init__()
+        projector = [nn.Linear(in_dim, hidden_dim), nn.LayerNorm(hidden_dim), nn.GELU()]
+        if dropout:
+            projector.append(nn.Dropout(dropout))
+        self.dim_reduction = nn.Sequential(*projector)
+        self.attention = GatedAttentionPool(hidden_dim, hidden_dim=attn_hidden, num_tokens=n_token)
+        self.token_classifiers = nn.ModuleList(
+            [nn.Linear(hidden_dim, num_class) for _ in range(n_token)]
+        )
+        self.slide_classifier = nn.Linear(hidden_dim, num_class)
+        self.n_token = n_token
+        self.n_masked_patch = n_masked_patch
+        self.mask_drop = mask_drop
+
+    def _apply_attention_mask(self, attn_raw):
+        if not self.training or self.n_masked_patch <= 0 or self.mask_drop <= 0:
+            return attn_raw
+
+        num_masked = int(self.n_masked_patch * self.mask_drop)
+        if num_masked <= 0:
+            return attn_raw
+
+        attn = attn_raw.clone()
+        batch_size, num_tokens, num_instances = attn.shape
+        topk_num = min(self.n_masked_patch, num_instances)
+        topk_indices = torch.topk(attn, topk_num, dim=-1).indices
+        for batch_idx in range(batch_size):
+            for token_idx in range(num_tokens):
+                selected = torch.randperm(topk_num, device=attn.device)[:min(num_masked, topk_num)]
+                masked_indices = topk_indices[batch_idx, token_idx, selected]
+                attn[batch_idx, token_idx, masked_indices] = -1e9
+        return attn
+
+    def forward(self, x):
+        if x.dim() == 2:
+            x = x.unsqueeze(0)
+
+        x = self.dim_reduction(x.float())
+        attn_raw = self.attention(x)
+        attn_masked = self._apply_attention_mask(attn_raw)
+        token_attention = F.softmax(attn_masked, dim=-1)
+        token_features = torch.bmm(token_attention, x)
+
+        token_logits = []
+        for token_idx, classifier in enumerate(self.token_classifiers):
+            token_logits.append(classifier(token_features[:, token_idx, :]))
+        token_logits = torch.stack(token_logits, dim=1)
+
+        bag_attention = token_attention.mean(dim=1, keepdim=True)
+        bag_feature = torch.bmm(bag_attention, x).squeeze(1)
+        slide_logits = self.slide_classifier(bag_feature)
+        return slide_logits, bag_feature, bag_attention.squeeze(1), token_logits, attn_masked
 
 if __name__ == '__main__':
     model = DSMIL()

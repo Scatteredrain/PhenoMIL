@@ -246,42 +246,44 @@ if __name__ == '__main__':
             with torch.cuda.amp.autocast():
                 img_label = torch.repeat_interleave(bag_label, opt.topk, dim=0)
 
-                out = model(bags, bag_label.cuda() if opt.is_center_loss else None, img_label.view(-1).cuda() if opt.is_img_loss else None, img_labels_8class.cuda() if opt.joint_learning else None, topk=opt.topk)
+                out = model(bags, bag_label.cuda(), img_label.view(-1).cuda() if opt.is_img_loss else None, img_labels_8class.cuda() if opt.joint_learning else None, topk=opt.topk)
                 
-                bag_out = out['bag_out']
-                # bag_out, importance_scores, aggregation_feature = model(bag_img_feature) # Nx1, NxK
-                bag_out = F.softmax(bag_out, dim=1)
-                loss_bag = criterion(bag_out, bag_label.cuda())
+                bag_logits = out['bag_out']
+                bag_out = F.softmax(bag_logits, dim=1)
+                loss_bag = criterion(bag_logits, bag_label.cuda())
                 # print(bag_out.shape, bag_label.shape)
                 # select the topk important image features to calculate the image loss
                 if opt.is_img_loss:
 
                     loss_img = out['img_loss']
                 else:
-                    loss_img = torch.tensor(0.0)
+                    loss_img = bag_logits.new_tensor(0.0)
                 
                 if opt.is_center_loss:
 
                     loss_center_bag = out['center_loss']
                 else:
-                    loss_center_bag = torch.tensor(0.0)
+                    loss_center_bag = bag_logits.new_tensor(0.0)
 
                 if opt.is_img_center_loss:
                     loss_center_img = out['center_loss_img']
                 else:
-                    loss_center_img = torch.tensor(0.0)
+                    loss_center_img = bag_logits.new_tensor(0.0)
 
                 if opt.attention_constrain:
                     loss_attention = out['loss_attention_constrain']
                 else:
-                    loss_attention = torch.tensor(0.0)
+                    loss_attention = bag_logits.new_tensor(0.0)
 
                 if opt.joint_learning:
                     loss_joint = out['joint_learning_loss']
                 else:
-                    loss_joint = torch.tensor(0.0)
+                    loss_joint = bag_logits.new_tensor(0.0)
 
-                loss = loss_bag + loss_img + loss_center_bag + loss_center_img + loss_attention + loss_joint
+                loss_aux = out['aux_loss'] if 'aux_loss' in out else bag_logits.new_tensor(0.0)
+                loss_diversity = out['attention_diversity_loss'] if 'attention_diversity_loss' in out else bag_logits.new_tensor(0.0)
+
+                loss = loss_bag + loss_img + loss_center_bag + loss_center_img + loss_attention + loss_joint + loss_aux + loss_diversity
 
             loss = loss / accumulation_steps
             scaler.scale(loss).backward()  # 缩放梯度
@@ -296,13 +298,13 @@ if __name__ == '__main__':
 
         
             losses += loss_bag.item()
-    
+            
             # print('Num_instances: ',max_instances)
             if args.local_rank <= 0 and i % (len(train_loader)//10) == 0:
                 # print("Epoch:{:03d}/{:03d}".format(epoch, opt.epoch), ", Iter:{:03d}/{:03d}".format(i, len(train_loader)), ", loss: ", loss.item()*accumulation_steps)
-                print("Epoch:{:03d}/{:03d}".format(epoch, opt.epoch), ", Iter:{:03d}/{:03d}".format(i, len(train_loader)), ", loss_bag: ", loss_bag.item(), ", loss_img: ", loss_img.item(),", loss_center_bag: ", loss_center_bag.item(), ", loss_center_img: ", loss_center_img.item(), ", loss_attention: ", loss_attention.item(), ", loss_joint: ", loss_joint.item())
-                logging.info('Epoch:{:03d}/{:03d}, Iter:{:03d}/{:03d}, loss_bag: {:.4f}, loss_img: {:.4f}, loss_center_bag: {:.4f}, loss_center_img: {:.4f}, loss_attention: {:.4f}'.format(epoch, opt.epoch, i, len(train_loader), loss_bag.item(), loss_img.item(), loss_center_bag.item(), loss_center_img.item(), loss_attention.item(), loss_joint.item()))
-                writer.add_scalars('loss', {'loss_bag': loss_bag.item(), 'loss_img': loss_img.item(), 'loss_center_bag': loss_center_bag.item(), 'loss_center_img': loss_center_img.item(), 'loss_attention': loss_attention.item(), 'loss_joint': loss_joint.item()}, epoch * len(train_loader) + i)
+                print("Epoch:{:03d}/{:03d}".format(epoch, opt.epoch), ", Iter:{:03d}/{:03d}".format(i, len(train_loader)), ", loss_bag: ", loss_bag.item(), ", loss_img: ", loss_img.item(),", loss_center_bag: ", loss_center_bag.item(), ", loss_center_img: ", loss_center_img.item(), ", loss_attention: ", loss_attention.item(), ", loss_joint: ", loss_joint.item(), ", loss_aux: ", loss_aux.item(), ", loss_diversity: ", loss_diversity.item())
+                logging.info('Epoch:{:03d}/{:03d}, Iter:{:03d}/{:03d}, loss_bag: {:.4f}, loss_img: {:.4f}, loss_center_bag: {:.4f}, loss_center_img: {:.4f}, loss_attention: {:.4f}, loss_joint: {:.4f}, loss_aux: {:.4f}, loss_diversity: {:.4f}'.format(epoch, opt.epoch, i, len(train_loader), loss_bag.item(), loss_img.item(), loss_center_bag.item(), loss_center_img.item(), loss_attention.item(), loss_joint.item(), loss_aux.item(), loss_diversity.item()))
+                writer.add_scalars('loss', {'loss_bag': loss_bag.item(), 'loss_img': loss_img.item(), 'loss_center_bag': loss_center_bag.item(), 'loss_center_img': loss_center_img.item(), 'loss_attention': loss_attention.item(), 'loss_joint': loss_joint.item(), 'loss_aux': loss_aux.item(), 'loss_diversity': loss_diversity.item()}, epoch * len(train_loader) + i)
 
         losses = losses / len(train_loader)
         if args.local_rank <= 0:
@@ -323,10 +325,10 @@ if __name__ == '__main__':
             for i, (bags, bag_label, img_labels_8class, names) in enumerate(test_loader, start=1):
                 
                 out = model(bags)
-                bag_out = out['bag_out']
-                bag_out = F.softmax(bag_out, dim=1)
+                bag_logits = out['bag_out']
+                bag_out = F.softmax(bag_logits, dim=1)
                 label_bag = bag_label.to(bag_out.device) # b
-                bag_loss = criterion(bag_out, label_bag)
+                bag_loss = criterion(bag_logits, label_bag)
 
                 all_labels.extend(label_bag.cpu().numpy())
                 all_preds.extend(bag_out.argmax(dim=1).detach().cpu().numpy())
@@ -390,4 +392,3 @@ if __name__ == '__main__':
             writer.add_scalars('metrics', {'AUC': metrics['AUC'], 'Acc': metrics['Acc']}, epoch)
 
         scheduler.step()
-

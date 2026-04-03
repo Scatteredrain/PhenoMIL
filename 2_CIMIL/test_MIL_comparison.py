@@ -135,14 +135,19 @@ def print_result2(prefix, dict):
     #         acc, recall, pre, spe, f1, auc]
 
 def get_pooling(path):
-  if '_Mean'in path:
+  path_lower = path.lower()
+  if '_mean' in path_lower:
     return 'Mean'
-  elif '_Max'in path.lower():
+  elif '_max' in path_lower:
     return 'Max'
   elif '_AB' in path:
     return 'AB'
   elif '_Trans' in path:
     return 'Trans'
+  elif '_MambaMIL' in path:
+    return 'MambaMIL'
+  elif '_GMMamba' in path:
+    return 'GMMamba'
   elif '_HPMIL' in path:
     return 'HPMIL'
   elif '_IAM' in path or '_HAGMIL' in path:
@@ -151,6 +156,8 @@ def get_pooling(path):
     return 'DSMIL'
   elif '_LSTM' in path:
     return 'LSTM'
+  elif '_ACMIL' in path:
+    return 'ACMIL'
   else:
     print('get_pooling error', path)
     return None

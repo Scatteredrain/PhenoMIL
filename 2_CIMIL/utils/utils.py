@@ -392,7 +392,25 @@ def parse_args():
                     help='MaskDrop_threshold for high sims in aggregating de-redundancy')
     parser.add_argument('--finetune', type=str, default=None, help='finetune from checkpoint')
     parser.add_argument('--finetune_path', type=str, default=None, help='finetune from checkpoint')
-    parser.add_argument('--pooling', type=str, default='Mean')
+    parser.add_argument(
+        '--pooling',
+        type=str,
+        default='Mean',
+        choices=[
+            'Mean',
+            'Max',
+            'AB',
+            'Trans',
+            'IAM',
+            'LSTM',
+            'DSMIL',
+            'HPMIL',
+            'MambaMIL',
+            'GMMamba',
+            'ACMIL',
+        ],
+        help='MIL aggregator / pooling type',
+    )
     parser.add_argument('--frozen', type=bool, default=False)
 
     parser.add_argument('--dataset', type=str, default='old')

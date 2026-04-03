@@ -13,7 +13,7 @@ from .transmil import TransMIL
 from .admil import CenterLoss
 import time
 from .HP_aggregator import AggregationBlock, AggregationBlockv2, AggregationBlockv3, AggregationBlockv4, \
-    AB_MIL, DSMIL
+    AB_MIL, DSMIL, MambaMILAggregator, GMMambaAggregator, ACMILAggregator
        
 class Mlp(nn.Module):
     def __init__(self, in_features, hidden_features=None, out_features=None, act_layer=nn.GELU, drop=0., linear=False):
@@ -836,6 +836,13 @@ class MILModel_combine(nn.Module):
         self.attention_constrain = attention_constrain
         self.feature_extractor = pvt_v2_b2(num_classes=2, add_cls_head=pvt_add_cls_head)
         self.aggregator = aggregator
+        model_cfg = getattr(opt, "Model", None) if opt is not None else None
+
+        def get_model_cfg(name, default):
+            if model_cfg is None:
+                return default
+            return getattr(model_cfg, name, default)
+
         if aggregator == 'AB':
             self.aggregate = AB_MIL(mid_dim=feature_dim, size=[feature_dim,512,256])
         elif aggregator == 'Trans':
@@ -846,6 +853,39 @@ class MILModel_combine(nn.Module):
             self.aggregate = nn.LSTM(feature_dim, hidden_dim, num_layers, batch_first=True)
         elif aggregator == 'DSMIL':
             self.aggregate = DSMIL(mid_dim=feature_dim, cls_num=output_dim)
+        elif aggregator == 'MambaMIL':
+            self.aggregate = MambaMILAggregator(
+                in_dim=feature_dim,
+                hidden_dim=hidden_dim,
+                num_class=output_dim,
+                dropout=get_model_cfg('mamba_dropout', 0.25),
+                act=get_model_cfg('mamba_activation', 'gelu'),
+                num_layers=get_model_cfg('mamba_num_layers', 2),
+                rate=get_model_cfg('mamba_rate', 10),
+                mamba_type=get_model_cfg('mamba_type', 'SRMamba'),
+            )
+        elif aggregator == 'GMMamba':
+            self.aggregate = GMMambaAggregator(
+                in_dim=feature_dim,
+                hidden_dim=hidden_dim,
+                num_class=output_dim,
+                num_subbags=get_model_cfg('gmmamba_num_subbags', 10),
+                mask_ratio=get_model_cfg('gmmamba_mask_ratio', 0.3),
+                mamba_type=get_model_cfg('gmmamba_mamba_type', 'BiMamba'),
+                num_layers=get_model_cfg('gmmamba_num_layers', 1),
+                dropout=get_model_cfg('gmmamba_dropout', 0.25),
+            )
+        elif aggregator == 'ACMIL':
+            self.aggregate = ACMILAggregator(
+                in_dim=feature_dim,
+                hidden_dim=hidden_dim,
+                num_class=output_dim,
+                n_token=get_model_cfg('acmil_num_tokens', 5),
+                n_masked_patch=get_model_cfg('acmil_num_masked_patches', 10),
+                mask_drop=get_model_cfg('acmil_mask_drop', 0.6),
+                attn_hidden=get_model_cfg('acmil_attention_hidden', 128),
+                dropout=get_model_cfg('acmil_dropout', 0.0),
+            )
         elif aggregator == 'HPMIL':
             self.aggregate = AggregationBlockv2(in_dim=feature_dim, mid_dim=hidden_dim, final_dim=hidden_dim, \
                 size=[feature_dim,512,256], dropout=0.25, gate=True, HPmlp=True, HPhead=True, MaskDrop_threshold=MaskDrop_threshold) # 1xfinal_dim
@@ -865,6 +905,7 @@ class MILModel_combine(nn.Module):
             self.instance_classifier = nn.Linear(hidden_dim, 8)
             self.instance_criterion = nn.BCEWithLogitsLoss(reduction='none')
         self.img_criterion = nn.CrossEntropyLoss()
+        self.aux_criterion = nn.CrossEntropyLoss()
 
     def forward(self, bags, labels=None, labels_img=None, labels_8class=None, topk=7):
         # t1 = time.time()
@@ -912,6 +953,21 @@ class MILModel_combine(nn.Module):
             elif self.aggregator == 'LSTM':
                 h_lstm, _ = self.aggregate(bag_img_feature)
                 aggregation_feature = h_lstm[:, -1, :]
+            elif self.aggregator == 'MambaMIL':
+                out_aggregation, aggregation_feature, importance_scores = self.aggregate(bag_img_feature)
+                out['importance_scores'] = importance_scores
+            elif self.aggregator == 'GMMamba':
+                out_aggregation, aggregation_feature, importance_scores = self.aggregate(bag_img_feature)
+                if importance_scores is not None:
+                    out['importance_scores'] = importance_scores
+            elif self.aggregator == 'ACMIL':
+                out_aggregation, aggregation_feature, importance_scores, token_logits, token_attention_raw = self.aggregate(bag_img_feature)
+                out['importance_scores'] = importance_scores
+                out['token_attention_raw'] = token_attention_raw
+                if labels is not None:
+                    repeated_labels = labels.view(-1, 1).repeat(1, token_logits.size(1)).view(-1)
+                    out['aux_loss'] = self.aux_criterion(token_logits.view(-1, token_logits.size(-1)), repeated_labels)
+                    out['attention_diversity_loss'] = self.acmil_diversity_loss(token_attention_raw)
             elif self.aggregator == 'HPMIL':
                 aggregation_feature, importance_scores, importance_scores_raw, logits_pre, z_norm = self.aggregate(bag_img_feature)
                 out['importance_scores'] = importance_scores
@@ -919,7 +975,8 @@ class MILModel_combine(nn.Module):
                 out['phenotype_logits'] = logits_pre
                 out['latent_features'] = z_norm
             ## classification
-            out_aggregation = self.fc(aggregation_feature)
+            if self.aggregator not in ['MambaMIL', 'GMMamba', 'ACMIL']:
+                out_aggregation = self.fc(aggregation_feature)
             topk_features = None
             # out = {'bag_out': out_aggregation, 'importance_scores': importance_scores, 'aggregation_feature': aggregation_feature}
         out['bag_out'] = out_aggregation
@@ -927,16 +984,15 @@ class MILModel_combine(nn.Module):
 
         if self.is_center_loss and labels is not None:
             out['center_loss'] = self.center_loss(F.normalize(aggregation_feature,dim=-1), labels)
-        if self.is_img_loss or self.is_img_center_loss and 'importance_scores' in out:
+        if (self.is_img_loss or self.is_img_center_loss) and 'importance_scores' in out and out['importance_scores'] is not None:
             topk_idxs = torch.topk(importance_scores, topk, dim=1)[1]
-            topk_features = bag_img_feature[torch.arange(bag_img_feature.size(0)).unsqueeze(1), topk_idxs]
+            batch_indices = torch.arange(bag_img_feature.size(0), device=bag_img_feature.device).unsqueeze(1)
+            topk_features = bag_img_feature[batch_indices, topk_idxs]
             topk_features = topk_features.view(-1, topk_features.size(2)).contiguous()
         if self.is_img_center_loss and labels_img is not None:
             out['center_loss_img'] = self.center_loss_img(F.normalize(topk_features,dim=-1), labels_img) 
         if self.is_img_loss and labels_img is not None:
             logits = self.img_classifier(topk_features)
-            logits = F.softmax(logits, dim=1)
-            # print(logits.shape, img_label.shape)
             out['img_loss'] = self.img_criterion(logits, labels_img)
         if self.attention_constrain and 'importance_scores_raw' in out and labels is not None:
             # logits_pre_b = (logits_pre>0.7).long() # [B,K,C]
@@ -953,6 +1009,19 @@ class MILModel_combine(nn.Module):
 
         return out
         # return out_aggregation, importance_scores, aggregation_feature #,x_feature,x_logits,x_softmax        
+
+    def acmil_diversity_loss(self, token_attention_raw):
+        if token_attention_raw.size(1) <= 1:
+            return token_attention_raw.new_tensor(0.0)
+
+        attn = torch.softmax(token_attention_raw, dim=-1)
+        diff_loss = token_attention_raw.new_tensor(0.0)
+        pair_num = 0
+        for i in range(attn.size(1)):
+            for j in range(i + 1, attn.size(1)):
+                diff_loss = diff_loss + torch.cosine_similarity(attn[:, i], attn[:, j], dim=-1).mean()
+                pair_num += 1
+        return diff_loss / max(pair_num, 1)
     
     def attention_constrain_loss(self, logits_pre, labels, importance_scores_raw):
         # 提取分类结果
@@ -979,7 +1048,7 @@ class MILModel_combine(nn.Module):
         unrelated_mask = (~logits_pre_neg_b.bool() & ~logits_pre_pos_b.bool())  # [B, K]
 
         if not related_mask.any():
-            return torch.tensor(0.0)
+            return importance_scores_raw.new_tensor(0.0)
 
         logits = importance_scores_raw[related_mask | unrelated_mask] # [L]
         logits = logits - logits.min()  # 避免负数（可选）
