@@ -17,7 +17,48 @@ from sklearn.metrics import accuracy_score, hamming_loss, precision_score, recal
 import torch
 import torch.distributed as dist
 
-def read_json(root = '/mnt/data/yizhenyu/data/HP识别/HP_image_train_annotations/2570_5.json'):
+
+def str2bool(value):
+    if isinstance(value, bool):
+        return value
+    value = value.lower()
+    if value in {'true', '1', 'yes', 'y'}:
+        return True
+    if value in {'false', '0', 'no', 'n'}:
+        return False
+    raise argparse.ArgumentTypeError(f'Invalid boolean value: {value}')
+
+
+def normalize_pooling_name(name):
+    if name is None:
+        return None
+    aliases = {
+        'hpmil': 'CIMIL',
+        'cimil': 'CIMIL',
+    }
+    return aliases.get(name.lower(), name)
+
+
+def _resolve_annotation_json(root=None):
+    if root is not None:
+        return root
+
+    env_root = os.environ.get("PHENOMIL_ANNOTATION_JSON")
+    if env_root:
+        return env_root
+
+    legacy_root = '/mnt/data/yizhenyu/data/HP识别/HP_image_train_annotations/2570_5.json'
+    if os.path.exists(legacy_root):
+        return legacy_root
+
+    raise FileNotFoundError(
+        "Phenotype annotation JSON was not found. Please set the PHENOMIL_ANNOTATION_JSON "
+        "environment variable or pass an explicit path to read_json()."
+    )
+
+
+def read_json(root=None):
+    root = _resolve_annotation_json(root)
     # 从文件中读取 JSON 数据并解析为 Python 对象
     with open(root, 'r') as file:
         data = json.load(file)
@@ -382,7 +423,7 @@ def flag_process(patient_pred_lstm, patient_pred_img_mean, patient_pred_pat_cent
 
 def parse_args():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--config', type=str, default='configs/MIL.yaml')
+    parser.add_argument('--config', type=str, default='configs/CIMIL.yaml')
     parser.add_argument('--checkpoint_dir', type=str, default='snapshots/debug')
     parser.add_argument('--resume', action='store_true', default=False)
     parser.add_argument('--verbose', action='store_true', default=False)
@@ -390,13 +431,15 @@ def parse_args():
 
     parser.add_argument('--MaskDrop_threshold', default=0.7, type=float, 
                     help='MaskDrop_threshold for high sims in aggregating de-redundancy')
-    parser.add_argument('--finetune', type=str, default=None, help='finetune from checkpoint')
+    parser.add_argument('--finetune', type=str, default='fps_sl',
+                        help="encoder initialization strategy; use 'fps_sl' for PhenoMIL Stage-1 checkpoints")
     parser.add_argument('--finetune_path', type=str, default=None, help='finetune from checkpoint')
-    parser.add_argument('--pooling', type=str, default='Mean')
-    parser.add_argument('--frozen', type=bool, default=False)
+    parser.add_argument('--pooling', type=str, default='CIMIL')
+    parser.add_argument('--frozen', type=str2bool, default=False)
 
     parser.add_argument('--dataset', type=str, default='old')
     args = parser.parse_args()
+    args.pooling = normalize_pooling_name(args.pooling)
     
     cuda_visible_devices = None
     local_rank = -1

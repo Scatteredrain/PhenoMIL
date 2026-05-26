@@ -36,6 +36,19 @@ import gc
 import numpy as np
 
 label_info = read_json()
+
+
+def normalize_finetune_name(name):
+    if name is None:
+        return None
+    aliases = {
+        'pico': 'fps_sl',
+        'fps-sl': 'fps_sl',
+        'fps_sl': 'fps_sl',
+    }
+    return aliases.get(name.lower(), name.lower())
+
+
 # 在训练循环中添加梯度布局验证
 def check_gradient_layout(model):
     for name, param in model.named_parameters():
@@ -50,6 +63,7 @@ def check_gradient_layout(model):
 
 if __name__ == '__main__':
     args = parse_args()
+    args.finetune = normalize_finetune_name(args.finetune)
     opt = load_config(args.config)
     if args.local_rank <= 0:
         print(json.dumps(opt, indent=4))
@@ -104,7 +118,7 @@ if __name__ == '__main__':
     opt.is_center_loss = (opt.is_center_loss and args.pooling != 'DSMIL')
     # model = MILModel(num_classes=2, k=5, split_size=8)
     # model_name = opt.Model.name
-    opt.attention_constrain = opt.attention_constrain and args.finetune == 'PiCO' and args.pooling == 'HPMIL'
+    opt.attention_constrain = opt.attention_constrain and args.finetune == 'fps_sl' and args.pooling == 'CIMIL'
     print('use attention constrain:', opt.attention_constrain)
     model = MILModel_combine(opt, is_center_loss=opt.is_center_loss, is_img_center_loss=opt.is_img_center_loss, attention_constrain=opt.attention_constrain,\
         is_img_loss=opt.is_img_loss, instance_batch_size=opt.instance_batch_size,\
@@ -118,7 +132,14 @@ if __name__ == '__main__':
     if args.finetune_path is not None:
         load_path = args.finetune_path
     else:
-        load_path = opt.Model.PiCO_pretrained_path
+        load_path = getattr(opt.Model, 'FPS_SL_pretrained_path', None)
+        if not load_path:
+            load_path = getattr(opt.Model, 'PiCO_pretrained_path', None)
+        if not load_path:
+            raise ValueError(
+                "No Stage-1 checkpoint path was provided. Set --finetune_path "
+                "or define Model.FPS_SL_pretrained_path in the config."
+            )
     print('load_path', load_path)
     prefixes = ['encoder_q.encoder.']
     new_model_state_dict = model.state_dict()
@@ -130,7 +151,7 @@ if __name__ == '__main__':
     new_model_state_dict.update(filtered_dict_polyp)
     model.load_state_dict(new_model_state_dict)
 
-    if args.pooling == 'HPMIL':
+    if args.pooling == 'CIMIL':
         param_map = [
             # ('encoder_q.encoder.', 'feature_extractor.'),
             ('encoder_q.head.', 'aggregate.HP_mlp.'),
@@ -161,7 +182,7 @@ if __name__ == '__main__':
         print('\n########')
 
     if args.device_num > 1:
-        find_unused_parameters = args.frozen or (args.finetune == 'PiCO' and args.pooling == 'HPMIL')
+        find_unused_parameters = args.frozen or (args.finetune == 'fps_sl' and args.pooling == 'CIMIL')
         print('Unused params finding:', find_unused_parameters)
         model = nn.SyncBatchNorm.convert_sync_batchnorm(model)
         model = model.cuda()
@@ -390,4 +411,3 @@ if __name__ == '__main__':
             writer.add_scalars('metrics', {'AUC': metrics['AUC'], 'Acc': metrics['Acc']}, epoch)
 
         scheduler.step()
-

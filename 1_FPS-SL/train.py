@@ -109,8 +109,11 @@ parser.add_argument('--partial_rate', default=0.1, type=float,
 parser.add_argument('--temperature', default=0.07, type=float, 
                     help='contrastive loss temperature')
 parser.add_argument('--pretrained', default=True, type=bool,
-                    help='use polyp-PVT pretrained model')
-parser.add_argument('--pretrained_path', default='/mnt/data/yizhenyu/data/HP识别/workspace/PiCO/pretrained/PolypPVT.pth', type=str)
+                    help='use ImageNet-pretrained initialization for the PVT backbone')
+parser.add_argument('--pretrained_path', default='', type=str,
+                    help='optional custom checkpoint path overriding the default ImageNet initialization')
+parser.add_argument('--seg_image_root', default='', type=str,
+                    help='root directory of segmentation training images when --add_seg_head is enabled')
 parser.add_argument('--train_constrain_no_neither_nums', type=int, default=500, 
                         help='constrain no neither nums, valid when train_no_neither=True')
 parser.add_argument('--eval_constrain_no_neither_nums', type=int, default=0, 
@@ -333,17 +336,17 @@ def main_worker(gpu, ngpus_per_node, args):
         if not args.only_bag:
             train_loader, train_givenY, train_sampler, train_dataset, \
                 eval_loader_img, eval_dataset_img = load_img_dataset(args, 
-                batch_size=args.batch_size, debug=args.debug, transform_path='./configs/transform_new.yaml')
+                batch_size=args.batch_size, debug=args.debug, transform_path='./configs/transform.yaml')
             if args.semi_stage2 or args.only_moco:
                 train_loader2, train_givenY2, train_sampler2, train_dataset2, \
-                    = load_semi_img_dataset(args, batch_size=args.batch_size, debug=args.debug, transform_path='./configs/transform_new.yaml')
+                    = load_semi_img_dataset(args, batch_size=args.batch_size, debug=args.debug, transform_path='./configs/transform.yaml')
         
                 print('traindataset: instances with true labels num: {}/{} ({:.3f}%)'.format(train_dataset2.true_label_num, len(train_dataset2), train_dataset2.true_label_num/len(train_dataset2)*100))
                 logging.info('instances with true labels num: {}/{} ({:.3f}%)'.format(train_dataset2.true_label_num, len(train_dataset2), train_dataset2.true_label_num/len(train_dataset2)*100))
         if args.add_bag_head:
             train_loader_bag, train_sampler_bag, train_dataset_bag, \
                 eval_loader_bag, eval_sampler_bag, eval_dataset_bag = load_bag_dataset(args, 
-                    batch_size=args.batch_size, debug=args.debug, transform_path='./configs/transform_new.yaml')
+                    batch_size=args.batch_size, debug=args.debug, transform_path='./configs/transform.yaml')
         if args.add_seg_head:
             train_seg_loader, eval_seg_loader = load_polyp_seg_dataset(args=args)
 

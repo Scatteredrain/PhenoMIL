@@ -8,27 +8,14 @@ from datetime import datetime
 import json
 import pandas as pd
 import torch.nn.functional as F
-# 要添加的目录路径
-custom_dir = "/mnt/data/yizhenyu/data/HP识别/workspace/MIL-HP_trial"
 
-# 转换为绝对路径并标准化
-custom_dir = os.path.abspath(custom_dir)
-
-# 检查路径是否存在
-if not os.path.exists(custom_dir):
-    raise FileNotFoundError(f"目录不存在: {custom_dir}")
-
-# 添加到 Python 路径
-if custom_dir not in sys.path:
-    sys.path.insert(0, custom_dir)  # 优先搜索
-    
 # import torch.utils.data as data
 from openpyxl import load_workbook
 from lib.HP_encoder_aggregator import MILModel_combine
 from utils.utils import *
 from sklearn.metrics import accuracy_score, recall_score, roc_auc_score
 # from utils.dataloader_multicenter_addImgLabel import PolypDataset
-from tqdm.notebook import tqdm
+from tqdm import tqdm
 
 import copy
 
@@ -143,8 +130,8 @@ def get_pooling(path):
     return 'AB'
   elif '_Trans' in path:
     return 'Trans'
-  elif '_HPMIL' in path:
-    return 'HPMIL'
+  elif '_CIMIL' in path or '_HPMIL' in path:
+    return 'CIMIL'
   elif '_IAM' in path or '_HAGMIL' in path:
     return 'IAM'
   elif '_DSMIL' in path:
@@ -160,11 +147,14 @@ from utils.dataloader_multicenter_addImgLabel import PolypDataset_test
 if __name__ == '__main__':
 
   parser = argparse.ArgumentParser()
-  parser.add_argument('--resume', type=str, default=None)
+  parser.add_argument('--resume', type=str, required=True)
+  parser.add_argument('--index_root', type=str, default='configs/multi_center_training/eval_data.txt')
+  parser.add_argument('--num_workers', type=int, default=8)
+  parser.add_argument('--output_txt', type=str, default=None)
   opt = parser.parse_args()
   print('start loading')
   resume = opt.resume
-  index_root = "/mnt/data/yizhenyu/data/HP识别/workspace/Hp-BTMIL/configs/multi_center_training4/test_data.txt"
+  index_root = opt.index_root
   test_dataset = PolypDataset_test(
     index_root=index_root,
     transform_list=None,
@@ -174,7 +164,7 @@ if __name__ == '__main__':
                                       batch_size=1,
                                       shuffle=False,
                                       sampler=None,
-                                      num_workers=8,
+                                      num_workers=opt.num_workers,
                                       pin_memory=True,
                                       drop_last=True)
   print('pos num:', len(test_dataset.names_p))
@@ -218,7 +208,6 @@ if __name__ == '__main__':
       if max_instances < topk:
         bags = torch.cat((bags, torch.zeros(bags.size(0), topk - max_instances, bags.size(2), bags.size(3), bags.size(4))),
                             dim=1)
-        labels = torch.cat((labels, -torch.ones(labels.size(0), topk - max_instances)), dim=1)
         names.append(["zeros"]*(topk - max_instances))
 
       ## feature aggregation and classification
@@ -257,18 +246,22 @@ if __name__ == '__main__':
       reses.append([center,res])
       data.append([center] + values)
       # f.write(f"{resume}\n{center}\t{method}\n{res}\n")
-  with open('/mnt/data/yizhenyu/data/HP识别/workspace/MIL-HP_trial/results/Results_new_1021.txt', 'a') as f:
-    f.write(f"\n\n{resume}\n")
-    for center, res in reses:
-      f.write(center + '\n' + res+'\n')
+  if opt.output_txt is not None:
+    output_dir = os.path.dirname(opt.output_txt)
+    if output_dir:
+      os.makedirs(output_dir, exist_ok=True)
+    with open(opt.output_txt, 'a') as f:
+      f.write(f"\n\n{resume}\n")
+      for center, res in reses:
+        f.write(center + '\n' + res+'\n')
   # save to csv
   # df = pd.DataFrame(reses, columns=['center', 'method'])
-  # df.to_csv('/mnt/data/yizhenyu/data/HP识别/workspace/MIL-HP_trial/results/Results.csv', index=False)
+  # df.to_csv('results/Results.csv', index=False)
   
   # columns = ["total", "correct", "TP", "FP", "TN", "FN", "acc", "recall", "pre", "spe", "f1", "auc"]
   # df = pd.DataFrame(data, columns=["center"] + columns)
 
-  # excel_file = "/mnt/data/yizhenyu/data/HP识别/workspace/MIL-HP_trial/results/results.xlsx"
+  # excel_file = "results/results.xlsx"
 
   # # === 1. 准备要写入的数据块 ===
   # # 方法名行（单列）

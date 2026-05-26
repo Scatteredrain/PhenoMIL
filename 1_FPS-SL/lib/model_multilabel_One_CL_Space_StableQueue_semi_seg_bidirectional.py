@@ -10,6 +10,7 @@ from utils.stable_queue import StableDynamicQueue
 import torch.distributed as dist
 from lib.hagmil import IAMBlock, AggregationBlockv2
 import time
+from timm import create_model
 
 
 def create_pvt_encoder(args, pretrained=False, only_CL=False):
@@ -32,24 +33,13 @@ def create_pvt_encoder(args, pretrained=False, only_CL=False):
         raise NotImplementedError
 
     if pretrained:
-        # path = '/mnt/data/yizhenyu/data/HP识别/workspace/PiCO/pretrained/PolypPVT.pth'
-        # path = '/mnt/data/yizhenyu/data/HP识别/workspace/PiCO/pretrained/pvt_v2_b2.pth'
         path = args.pretrained_path
-        print('load pretrained backbone from:', path)
-
-        # save_model = torch.load(path)
-        # model_dict = model.state_dict()
-        # state_dict = {k: v for k, v in save_model.items() if k in model_dict.keys()}
-        # model_dict.update(state_dict)
-        # model.load_state_dict(model_dict)
-
-        # # 打印加载结果
-        # print("===== 成功加载参数 =====")
-        # for k in state_dict:
-        #     print(f"load: {k} ")
-        # print("=====  =====")
-
-        save_model = torch.load(path)  # 加载预训练模型
+        if path:
+            print('load pretrained backbone from checkpoint:', path)
+            save_model = torch.load(path, map_location='cpu')
+        else:
+            print('load pretrained backbone from timm ImageNet weights: pvt_v2_b2')
+            save_model = create_model('pvt_v2_b2', pretrained=True).state_dict()
         model_dict = model.state_dict()  # 获取当前模型参数字典
         # 构建参数映射字典
         state_dict = {}

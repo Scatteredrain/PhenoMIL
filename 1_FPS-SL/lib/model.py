@@ -10,6 +10,7 @@ from utils.stable_queue import StableDynamicQueue
 import torch.distributed as dist
 from lib.hagmil import IAMBlock, AggregationBlockv2
 import time
+from timm import create_model
 
 
 def create_pvt_encoder(args, pretrained=False, only_CL=False):
@@ -32,53 +33,34 @@ def create_pvt_encoder(args, pretrained=False, only_CL=False):
         raise NotImplementedError
 
     if pretrained:
-        # path = '/mnt/data/yizhenyu/data/HP识别/workspace/PiCO/pretrained/PolypPVT.pth'
-        # path = '/mnt/data/yizhenyu/data/HP识别/workspace/PiCO/pretrained/pvt_v2_b2.pth'
         path = args.pretrained_path
-        print('load pretrained backbone from:', path)
+        if path:
+            print('load pretrained backbone from checkpoint:', path)
+            save_model = torch.load(path, map_location='cpu')
+            if isinstance(save_model, dict) and 'state_dict' in save_model:
+                save_model = {
+                    k.replace('module.', ''): v
+                    for k, v in save_model['state_dict'].items()
+                }
+        else:
+            print('load pretrained backbone from timm ImageNet weights: pvt_v2_b2')
+            save_model = create_model('pvt_v2_b2', pretrained=True).state_dict()
 
-        # save_model = torch.load(path)
-        # model_dict = model.state_dict()
-        # state_dict = {k: v for k, v in save_model.items() if k in model_dict.keys()}
-        # model_dict.update(state_dict)
-        # model.load_state_dict(model_dict)
-
-        # # 打印加载结果
-        # print("===== 成功加载参数 =====")
-        # for k in state_dict:
-        #     print(f"load: {k} ")
-        # print("=====  =====")
-
-        save_model = torch.load(path)  # 加载预训练模型
-        model_dict = model.state_dict()  # 获取当前模型参数字典
-        # print(model_dict.keys(), save_model.keys())
-        # 构建参数映射字典
+        model_dict = model.state_dict()
         state_dict = {}
-        if 'PolypPVT' in path:
+
+        if any(key.startswith("backbone.") for key in save_model):
             for key in model_dict:
-                # 处理encoder部分：model.encoder <-> save_model.backbone
                 if key.startswith("encoder."):
                     src_key = key.replace("encoder.", "backbone.", 1)
                     if src_key in save_model:
                         state_dict[key] = save_model[src_key]
-                
-                # 处理seg_head部分：model.seg_head <-> save_model
                 elif key.startswith("seg_head.") and args.add_seg_head:
-                    src_key = key.replace("seg_head.", "", 1)  # 直接映射顶层键
+                    src_key = key.replace("seg_head.", "", 1)
                     if src_key in save_model:
                         state_dict[key] = save_model[src_key]
-
-        elif 'pvt_v2_b2' in path and 'MIL-HP_yzy' not in path:
+        elif any(key.startswith("feature_extractor.") for key in save_model):
             for key in model_dict:
-                # 处理encoder部分：model.encoder <-> save_model.backbone
-                if key.startswith("encoder."):
-                    src_key = key.replace("encoder.", "", 1)
-                    if src_key in save_model:
-                        state_dict[key] = save_model[src_key]
-
-        elif 'MIL-HP_yzy' in path:
-            for key in model_dict:
-                # 处理encoder部分：model.encoder <-> save_model.backbone
                 if key.startswith("encoder."):
                     src_key = key.replace("encoder.", "feature_extractor.", 1)
                     if src_key in save_model:
@@ -87,16 +69,15 @@ def create_pvt_encoder(args, pretrained=False, only_CL=False):
                     src_key = key.replace("fc_bag.", "feature_extractor.head.", 1)
                     if src_key in save_model:
                         state_dict[key] = save_model[src_key]
+        else:
+            for key in model_dict:
+                if key.startswith("encoder."):
+                    src_key = key.replace("encoder.", "", 1)
+                    if src_key in save_model:
+                        state_dict[key] = save_model[src_key]
 
-        # 更新并加载参数
         model_dict.update(state_dict)
-        model.load_state_dict(model_dict, strict=False)  # 允许部分加载
-
-        # # 打印加载结果
-        # print("===== load params =====")
-        # for k in state_dict:
-        #     print(f"{k}")
-        # print("\n=====  =====")
+        model.load_state_dict(model_dict, strict=False)
 
     return model
 

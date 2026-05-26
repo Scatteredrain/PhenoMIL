@@ -27,6 +27,7 @@ Model:
     channels: 256
     output_stride: 16
     MaskDrop_threshold: 0.75
+    FPS_SL_pretrained_path: ""
 
     resume: False
     # frozen_backbone: False

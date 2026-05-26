@@ -298,16 +298,16 @@ class SupConLoss_multispace(nn.Module):
                 )
                 mask = mask * logits_mask
                 # # save to csv, if csv exists, append
-                # if os.path.exists('/mnt/data/yizhenyu/data/HP识别/workspace/PiCO/snapshots/debug/mask.csv'):
-                #     df = pd.read_csv('/mnt/data/yizhenyu/data/HP识别/workspace/PiCO/snapshots/debug/mask.csv')
+                # if os.path.exists('snapshots/debug/mask.csv'):
+                #     df = pd.read_csv('snapshots/debug/mask.csv')
                 #     df = pd.concat([df, pd.DataFrame(mask.cpu().numpy())], axis=1)
-                #     df.to_csv('/mnt/data/yizhenyu/data/HP识别/workspace/PiCO/snapshots/debug/mask.csv', index=False)
+                #     df.to_csv('snapshots/debug/mask.csv', index=False)
                 # else:
                 #     df = pd.DataFrame(mask.cpu().numpy())
-                #     df.to_csv('/mnt/data/yizhenyu/data/HP识别/workspace/PiCO/snapshots/debug/mask.csv', index=False)
+                #     df.to_csv('snapshots/debug/mask.csv', index=False)
                 # df = pd.DataFrame(mask.cpu().numpy())
-                # df.to_csv('/mnt/data/yizhenyu/data/HP识别/workspace/PiCO/snapshots/debug/mask.csv', index=False)
-                # np.save(mask.cpu().numpy(), '/mnt/data/yizhenyu/data/HP识别/workspace/PiCO/snapshots/debug/mask.npy')
+                # df.to_csv('snapshots/debug/mask.csv', index=False)
+                # np.save(mask.cpu().numpy(), 'snapshots/debug/mask.npy')
 
 
                 # compute log_prob
@@ -418,16 +418,16 @@ class SupConLoss_One_CL_Space(nn.Module):
             mask = mask * logits_mask # anchor and negative are 0s
 
             # # save to csv, if csv exists, append
-            # if os.path.exists('/mnt/data/yizhenyu/data/HP识别/workspace/PiCO/snapshots/debug/mask.csv'):
-            #     df = pd.read_csv('/mnt/data/yizhenyu/data/HP识别/workspace/PiCO/snapshots/debug/mask.csv')
+            # if os.path.exists('snapshots/debug/mask.csv'):
+            #     df = pd.read_csv('snapshots/debug/mask.csv')
             #     df = pd.concat([df, pd.DataFrame(mask.cpu().numpy())], axis=1)
-            #     df.to_csv('/mnt/data/yizhenyu/data/HP识别/workspace/PiCO/snapshots/debug/mask.csv', index=False)
+            #     df.to_csv('snapshots/debug/mask.csv', index=False)
             # else:
             #     df = pd.DataFrame(mask.cpu().numpy())
-            #     df.to_csv('/mnt/data/yizhenyu/data/HP识别/workspace/PiCO/snapshots/debug/mask.csv', index=False)
+            #     df.to_csv('snapshots/debug/mask.csv', index=False)
             # df = pd.DataFrame(mask.cpu().numpy())
-            # df.to_csv('/mnt/data/yizhenyu/data/HP识别/workspace/PiCO/snapshots/debug/mask.csv', index=False)
-            # np.save(mask.cpu().numpy(), '/mnt/data/yizhenyu/data/HP识别/workspace/PiCO/snapshots/debug/mask.npy')
+            # df.to_csv('snapshots/debug/mask.csv', index=False)
+            # np.save(mask.cpu().numpy(), 'snapshots/debug/mask.npy')
 
             # compute log_prob
             if self.losstype == 'v1' or self.losstype == 'v3':

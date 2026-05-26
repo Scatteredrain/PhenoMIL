@@ -1,5 +1,6 @@
 import json
 import csv
+import os
 import numpy as np
 import torch
 
@@ -122,7 +123,26 @@ def get_class_map(all_dict, patient_name, img_name, eight_class=True):
       # 0 for negative feature, 1 for positive feature, -1 for unknown feature
       return single_result
 
-def read_json(root = '/mnt/data/yizhenyu/data/HP识别/HP_image_train_annotations/2570_5.json'):
+def _resolve_annotation_json(root=None):
+    if root is not None:
+        return root
+
+    env_root = os.environ.get("PHENOMIL_ANNOTATION_JSON")
+    if env_root:
+        return env_root
+
+    legacy_root = '/mnt/data/yizhenyu/data/HP识别/HP_image_train_annotations/2570_5.json'
+    if os.path.exists(legacy_root):
+        return legacy_root
+
+    raise FileNotFoundError(
+        "Phenotype annotation JSON was not found. Please set the PHENOMIL_ANNOTATION_JSON "
+        "environment variable or pass an explicit path to read_json()."
+    )
+
+
+def read_json(root=None):
+    root = _resolve_annotation_json(root)
     # 从文件中读取 JSON 数据并解析为 Python 对象
     with open(root, 'r') as file:
         data = json.load(file)

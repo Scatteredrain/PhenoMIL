@@ -846,7 +846,7 @@ class MILModel_combine(nn.Module):
             self.aggregate = nn.LSTM(feature_dim, hidden_dim, num_layers, batch_first=True)
         elif aggregator == 'DSMIL':
             self.aggregate = DSMIL(mid_dim=feature_dim, cls_num=output_dim)
-        elif aggregator == 'HPMIL':
+        elif aggregator in {'HPMIL', 'CIMIL'}:
             self.aggregate = AggregationBlockv2(in_dim=feature_dim, mid_dim=hidden_dim, final_dim=hidden_dim, \
                 size=[feature_dim,512,256], dropout=0.25, gate=True, HPmlp=True, HPhead=True, MaskDrop_threshold=MaskDrop_threshold) # 1xfinal_dim
 
@@ -912,7 +912,7 @@ class MILModel_combine(nn.Module):
             elif self.aggregator == 'LSTM':
                 h_lstm, _ = self.aggregate(bag_img_feature)
                 aggregation_feature = h_lstm[:, -1, :]
-            elif self.aggregator == 'HPMIL':
+            elif self.aggregator in {'HPMIL', 'CIMIL'}:
                 aggregation_feature, importance_scores, importance_scores_raw, logits_pre, z_norm = self.aggregate(bag_img_feature)
                 out['importance_scores'] = importance_scores
                 out['importance_scores_raw'] = importance_scores_raw

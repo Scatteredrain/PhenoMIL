@@ -94,13 +94,14 @@ def read_paths_and_labels(filename):
 
 class PolypDataset(data.Dataset):
     def __init__(self, index_root, transform_list, is_transform, is_train=True, testsize=299, debug=False):
-        self.patient_label_map = read_json('/mnt/data/yizhenyu/data/HP识别/前瞻性验证/description/2368_5.json')
+        annotation_json = os.environ.get('PHENOMIL_ANNOTATION_JSON')
+        self.patient_label_map = read_json(annotation_json)
         file_index, labels = read_paths_and_labels(index_root)
         if debug:
             file_index = file_index[:100] + file_index[-100:]
             labels = labels[:100] + labels[-100:]
         # if not is_train:
-        #     fuji_index = read_index_from_file("/mnt/data/yizhenyu/data/HP识别/workspace/MIL-HP_yzy/configs/old_data_cross_fold/fuji.txt")
+        #     fuji_index = read_index_from_file("/path/to/fuji.txt")
         # else:
         #     fuji_index = []
         fuji_index = []
@@ -211,7 +212,7 @@ class PolypDataset(data.Dataset):
 class PolypDataset_test(data.Dataset):
     def __init__(self, index_root, transform_list, is_transform, is_train=True, testsize=352):
         file_index, labels = read_paths_and_labels(index_root)
-        # problem_index = read_index_from_file("/nas/qingcheng.xjw/workspace/MIL-HP/configs/new_data_cross_fold/problem_patient.txt")
+        # problem_index = read_index_from_file("/path/to/problem_patient.txt")
         self.is_train = is_train
         self.bags = []
         self.labels= []
@@ -325,7 +326,7 @@ class PolypDataset_test(data.Dataset):
 class PolypDataset_test_wzzx(data.Dataset):
     def __init__(self, index_root, hp_image_root, nohp_image_root, transform_list, is_transform, is_train=True, testsize=352):
         file_index = read_index_from_file(index_root)
-        # problem_index = read_index_from_file("/nas/qingcheng.xjw/workspace/MIL-HP/configs/new_data_cross_fold/problem_patient.txt")
+        # problem_index = read_index_from_file("/path/to/problem_patient.txt")
         self.is_train = is_train
         self.bags = []
         self.labels= []
@@ -443,11 +444,7 @@ class PolypDataset_imglabel(data.Dataset):
     def __init__(self, image_root, index_root, img_label_root, transform_list, is_transform, is_train=True, testsize=299):
         img_label_index = read_index_from_file(img_label_root)
         file_index = read_index_from_file(index_root)
-
-        if not is_train:
-            fuji_index = read_index_from_file("/nas/qingcheng.xjw/workspace/MIL-HP/configs/old_data_cross_fold/fuji.txt")
-        else:
-            fuji_index = []
+        # Public release defaults to using every bag listed in index_root.
         fuji_index = []
         self.is_train = is_train
 
@@ -633,7 +630,7 @@ class PolypDataset_video(data.Dataset):
         for pat in file_index:
             pat_name = pat.split(" ")[0]
             pat_index[pat_name] = pat.split(" ")[1:]
-        # problem_index = read_index_from_file("/nas/qingcheng.xjw/workspace/MIL-HP/configs/new_data_cross_fold/problem_patient.txt")
+        # problem_index = read_index_from_file("/path/to/problem_patient.txt")
         self.is_train = is_train
         self.bags = []
         self.labels= []

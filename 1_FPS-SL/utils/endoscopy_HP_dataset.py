@@ -123,6 +123,26 @@ def load_config(file_path='config.yaml'):
     with open(file_path, 'r', encoding='utf-8') as f:
         return yaml.safe_load(f)
 
+
+def _read_optional_path_list(env_name):
+    file_path = os.environ.get(env_name)
+    if not file_path:
+        raise FileNotFoundError(
+            f"{env_name} is required when add_extra_data=True."
+        )
+    with open(file_path, 'r', encoding='utf-8') as f:
+        return [line.strip() for line in f if line.strip()]
+
+
+def _resolve_seg_image_root(args):
+    image_root = getattr(args, 'seg_image_root', '') or os.environ.get('PHENOMIL_SEG_IMAGE_ROOT', '')
+    if not image_root:
+        raise FileNotFoundError(
+            "segmentation data root is required when add_seg_head=True. "
+            "Set --seg_image_root or PHENOMIL_SEG_IMAGE_ROOT."
+        )
+    return image_root
+
 def get_partial_labels_WSI_cancer(img_corresponding_patient_labels):
     partialY_train = []
     for i in range(len(img_corresponding_patient_labels)):
@@ -291,7 +311,7 @@ def load_polyp_seg_dataset(args, transform_path='./configs/transform.yaml'):
     transform_list = load_config(transform_path)
     transform_list_weak, transform_list_strong, transform_list_test = transform_list['weak'], transform_list['strong'], transform_list['test']
 
-    image_root = '/mnt/data/yizhenyu/data_extra/dataset/TrainDataset/images/'
+    image_root = _resolve_seg_image_root(args)
     gt_root = image_root.replace('images','masks')
     train_dataset = PolypDataset_seg(image_root, gt_root, augmentations=True, transform_list_strong=transform_list_strong, transform_list_test=transform_list_test, debug=args.debug)
     train_sampler = torch.utils.data.distributed.DistributedSampler(train_dataset, shuffle=True)
@@ -728,21 +748,14 @@ class PolypDataset_instances(Dataset):
         
 
         if add_extra_data:
-            
-            file_path_jiejie = '/mnt/data/yizhenyu/data/HP识别/workspace/PiCO/configs/multi_center_training2/结节_append_paths.txt'
-            with open(file_path_jiejie, 'r') as f:
-                lines = f.readlines()
-                lines = [line.strip() for line in lines]
+            lines = _read_optional_path_list('PHENOMIL_EXTRA_JIEJIE_PATHS')
             self.image_paths.extend(lines)
             self.image_corresponding_patient_labels.extend([-1]*len(lines))
             self.image_corresponding_patient_indexs.extend([-1]*len(lines))
             self.image_labels.extend([1]*len(lines))
             self.image_labels_8class.extend([[0,0,0,0,0,1,0,0]]*len(lines))
 
-            file_path_wdxxr = '/mnt/data/yizhenyu/data/HP识别/workspace/PiCO/configs/multi_center_training2/胃底腺息肉_append_paths.txt'
-            with open(file_path_wdxxr, 'r') as f:
-                lines = f.readlines()
-                lines = [line.strip() for line in lines]
+            lines = _read_optional_path_list('PHENOMIL_EXTRA_WDXXR_PATHS')
             self.image_paths.extend(lines)
             self.image_corresponding_patient_labels.extend([-1]*len(lines))
             self.image_corresponding_patient_indexs.extend([-1]*len(lines))
@@ -872,7 +885,7 @@ class PolypDataset_instances(Dataset):
         print('labeled data percent from {:.2f} to {:.2f}'.format(len(labeled_indices)/len(self.image_labels), len(np.where(self.image_labels != -1)[0])/len(self.image_labels)))
         return 
 
-def generate_Class_Aware_thresholds(args, batch_size, model, pos_label_freq, debug=False, transform_path='./configs/transform_new.yaml'):
+def generate_Class_Aware_thresholds(args, batch_size, model, pos_label_freq, debug=False, transform_path='./configs/transform.yaml'):
 
     ## load train dataset
     # print('transforms path:', transform_path)
@@ -1127,5 +1140,3 @@ class PolypDataset_seg(Dataset):
 
     def __len__(self):
         return self.size
-
-

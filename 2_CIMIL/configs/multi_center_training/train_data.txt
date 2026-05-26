@@ -1,0 +1,2 @@
+/path/to/patient_bag_001	1
+/path/to/patient_bag_002	0
